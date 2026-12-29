@@ -177,7 +177,14 @@ function exit3(t,x){
 
 async function ok3(path){
  const r=await fetch('https://www.okx.com/api/v5/'+path,{headers:{'User-Agent':'BTCSessionLab/3.0'},signal:AbortSignal.timeout(9000)});
- if(!r.ok)throw Error(path.split('?')[0]+' HTTP '+r.status);
+ if(!r.ok){
+  const err=Error(path.split('?')[0]+' HTTP '+r.status);
+  if(r.status===429){
+   const h=r.headers.get('Retry-After');
+   err.delay=Math.max(65000,Number(h)*1000||Date.parse(h||'')-Date.now()||0);
+  }
+  throw err;
+ }
  const a=await r.json();if(a.code!=='0'||!a.data?.length)throw Error('OKX '+a.code);
  return a.data;
 }
@@ -237,15 +244,24 @@ function advance3(s,{b,end,snapshot,z}){
  if(!s.open&&!s.pending&&z&&end+F>=(s.until||0)&&snapshot.at<end+F)s.pending={...z,context:snapshot};
  s.last=end;s.snapshot=snapshot;
 }
-async function shadow3(e){
+async function shadow3(e,event){
  const s=await e.BTC_STATE.get('lab3','json')||{log:[]};
- try{advance3(s,await scan3());delete s.failure}
+ try{
+  let data;
+  if(event?.cron)await new Promise(r=>setTimeout(r,17000));
+  try{data=await scan3()}catch(err){
+   if(!event?.cron||!err.delay||err.delay>120000)throw err;
+   await new Promise(r=>setTimeout(r,err.delay));
+   data=await scan3();
+  }
+  advance3(s,data);delete s.failure;delete s.attempt;
+ }
  catch(err){s.failure=err.message.slice(0,90);s.attempt=Date.now()}
  await e.BTC_STATE.put('lab3',JSON.stringify(s));
 }
 
 export default {
- async scheduled(event,e,ctx){ctx.waitUntil(run(e));ctx.waitUntil(shadow3(e))},
+ async scheduled(event,e,ctx){ctx.waitUntil(run(e));ctx.waitUntil(shadow3(e,event))},
  async fetch(req,e){
   if(new URL(req.url).pathname!=='/tg'||req.method!=='POST')return new Response('BTC Lab 2');
   if(req.headers.get('X-Telegram-Bot-Api-Secret-Token')!==await tgSecret(e))return new Response('Denied',{status:403});
