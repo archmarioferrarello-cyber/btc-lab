@@ -133,15 +133,127 @@ async function run(e){
  if(msg.length){await send(e,msg.join('\n\n'));s.sent=now}
  await e.BTC_STATE.put(key,JSON.stringify(s));
 }
+
+// V3 shadow strategy. Closed five-minute BTCUSDT perpetual bars.
+const F=300000;
+function setup3(b){
+ const end=b.at(-1)[0]+F;
+ if(end%(3*F)||end%DAY<8*3600000+12*F||b.length<288||end-b.at(-288)[0]!==288*F)return;
+ const day=end-end%DAY,asia=b.filter(x=>x[0]>=day&&x[0]<day+96*F);
+ if(asia.length!==96)return;
+ const high=a=>Math.max(...a.map(x=>x[2])),low=a=>Math.min(...a.map(x=>x[3]));
+ const sum=(a,f)=>a.reduce((s,x)=>s+f(x),0);
+ const delta=a=>sum(a,x=>2*x[6]-x[5]);
+ const H=high(asia),L=low(asia),k=b.at(-1),price=k[4],recent=b.slice(-3);
+ const avg=sum(b.slice(-51,-3),x=>x[2]-x[3])/48;
+ const rv=sum(recent,x=>x[5])/sum(b.slice(-51,-3),x=>x[5])*16;
+ const h1=sum(b.slice(-12),x=>x[4])/12,h4=sum(b.slice(-48),x=>x[4])/48;
+ if(!(avg>0&&rv>=1&&isFinite(rv)))return;
+ for(const d of [1,-1]){
+  const level=d===1?L:H,extreme=d===1?low:high;
+  const prior=b.slice(-12,-3),swept=extreme(prior);
+  if(d*(swept-level)>=-.1*avg||d*(b.at(-4)[4]-level)<=0)continue;
+  if(d*(extreme(recent)-level)>.6*avg||d*(extreme(recent)-swept)<0)continue;
+  if(d*(price-level)<.25*avg||d*(price-level)>2.5*avg||d*(k[4]-k[1])<=0)continue;
+  if(d*(price-h1)<0&&d*(h1-h4)<0)continue;
+  const cvd=delta(recent);
+  if(d*cvd<=0||d*delta([k])<=0||d*delta(prior)>=0)continue;
+  const stop=swept-d*.5*avg;
+  return {end,d,stop,price,level,rv,cvd,H,L};
+ }
+}
+function enter3(z,entry){
+ const risk=z.d*(entry-z.stop);
+ if(!(risk>=.004*entry&&risk<.025*entry&&Math.abs(entry-z.price)<.25*risk))return;
+ return {...z,t:z.end+F,entry,risk,target:entry+z.d*1.6*risk};
+}
+function exit3(t,x){
+ if(x[0]<t.t)return;
+ const stop=t.d>0?x[3]<=t.stop:x[2]>=t.stop,tp=t.d>0?x[2]>=t.target:x[3]<=t.target;
+ if(!stop&&!tp&&x[0]<t.t+95*F)return;
+ const gross=stop?Math.min(-1,t.d*(x[1]-t.entry)/t.risk):tp?1.6:t.d*(x[4]-t.entry)/t.risk;
+ return {t:t.t,end:x[0],reason:stop?'stop':tp?'target':'tempo',net:gross-fee*t.entry/t.risk};
+}
+
+async function ok3(path){
+ const r=await fetch('https://www.okx.com/api/v5/'+path,{headers:{'User-Agent':'BTCSessionLab/3.0'},signal:AbortSignal.timeout(9000)});
+ if(!r.ok)throw Error(path.split('?')[0]+' HTTP '+r.status);
+ const a=await r.json();if(a.code!=='0'||!a.data?.length)throw Error('OKX '+a.code);
+ return a.data;
+}
+async function scan3(){
+ const inst='BTC-USDT-SWAP';
+ const pause=()=>new Promise(r=>setTimeout(r,1400));
+ const bars=await 
+ ok3('market/history-candles?instId='+inst+'&bar=5m&limit=300');await pause();
+ const flows=await ok3('rubik/stat/taker-volume-contract?instId='+inst+'&period=5m');await pause();
+ const book=await ok3('market/books?instId='+inst+'&sz=100').catch(()=>[]);await pause();
+ const oi=await ok3('rubik/stat/contracts/open-interest-volume?ccy=BTC&period=5m').catch(()=>[]);await pause();
+ const liq=await ok3('public/liquidation-orders?instType=SWAP&uly=BTC-USDT&state=filled&limit=100').catch(()=>[]);
+ const now=Date.now(),end=Math.floor(now/F)*F;
+ const buy=new Map(flows.map(x=>[+x[0],+x[2]]));
+ const b=bars.filter(x=>x[8]==='1'&&+x[0]<end).reverse().slice(-288).map(x=>[+x[0],...x.slice(1,6).map(Number),buy.get(+x[0])]);
+ if(b.length!==288||b.some((x,i)=>x[0]!==end-(288-i)*F||!x.slice(1,6).every(Number.isFinite)||x[3]<=0||x[2]<Math.max(x[1],x[4])||x[3]>Math.min(x[1],x[4])||x[5]<0))throw Error('Candele OKX incomplete');
+ const complete=b.slice(-12).every(x=>x[6]>=0&&x[6]<=x[5]*1.001);
+ const snapshot={at:now,complete,price:b.at(-1)[4]};
+ if(complete)snapshot.delta=b.slice(-3).reduce((s,x)=>s+2*x[6]-x[5],0);
+ if(book[0]&&Math.abs(now-Number(book[0].ts))<60000){
+ const vol=a=>a.reduce((s,x)=>s+Number(x[1]),0),bid=vol(book[0].bids),ask=vol(book[0].asks);
+ if(bid+ask>0)snapshot.book=(bid-ask)/(bid+ask);
+ }
+ const series=oi.filter(x=>+x[0]<=end-F).sort((a,b)=>b[0]-a[0]);
+ if(+series[0]?.[0]===end-F&&+series[3]?.[0]===end-4*F&&+series[3][1]>0)snapshot.oi=series[0][1]/series[3][1]-1;
+ const forced=liq.find(x=>x.instId===inst)?.details;
+ if(forced)snapshot.liq=forced.filter(x=>+x.ts>=now-15*60000&&+x.ts<=now).length;
+ return {b,end,snapshot,z:complete?setup3(b):null};
+}
+function summary3(s){
+ const a=s.log||[],p=s.snapshot,percent=x=>Number.isFinite(x)?(100*x).toFixed(2)+'%':'n.d.';
+ const title='BTC Lab 3 · osservazione OKX perpetual\n'+a.filter(x=>x.net>0).length+'/'+a.length+' positivi · '+a.reduce((v,x)=>v+x.net,0).toFixed(2)+'R';
+ if(!p||s.failure||Date.now()-p.at>12*60000)return title+'\nDati non aggiornati · ingressi sospesi';
+ return title+'\n'+new Date(p.at).toISOString().slice(11,16)+' UTC · '+fmt(p.price)+' USDT\nDelta 15m (contratti) '+(p.complete?fmt(p.delta):'n.d.')+'\nBook 100 livelli '+percent(p.book)+' · OI BTC aggregato 15m '+percent(p.oi)+'\nLiquidazioni 15m (campione fino a 100) '+(p.liq??'n.d.')+'\n'+(s.open?'Simulazione in corso':s.pending?'Retest in verifica':'In osservazione');
+}
+function advance3(s,{b,end,snapshot,z}){
+ if(s.last>=end)return;
+ if(s.open){
+ if(s.open.t<b[0][0]){delete s.open;s.gaps=(s.gaps||0)+1}
+ else for(const x of b){
+  const r=exit3(s.open,x);
+  if(r){s.log.push({...r,signal:s.open});s.log=s.log.slice(-300);s.until=r.end+24*F;delete s.open;break}
+ }
+ }
+ if(s.pending){
+ const o=b.find(x=>x[0]===s.pending.end+F);
+ if(o&&end===s.pending.end+2*F){
+ const t=enter3(s.pending,o[1]);
+ if(t){
+ const r=exit3(t,o);
+ if(r){s.log.push({...r,signal:t});s.until=r.end+24*F}
+ else s.open=t;
+ }
+ }
+ if(end>=s.pending.end+2*F)delete s.pending;
+ }
+ if(!s.open&&!s.pending&&z&&end+F>=(s.until||0)&&snapshot.at<end+F)s.pending={...z,context:snapshot};
+ s.last=end;s.snapshot=snapshot;
+}
+async function shadow3(e){
+ const s=await e.BTC_STATE.get('lab3','json')||{log:[]};
+ try{advance3(s,await scan3());delete s.failure}
+ catch(err){s.failure=err.message.slice(0,90);s.attempt=Date.now()}
+ await e.BTC_STATE.put('lab3',JSON.stringify(s));
+}
+
 export default {
- async scheduled(event,e,ctx){ctx.waitUntil(run(e))},
+ async scheduled(event,e,ctx){ctx.waitUntil(run(e));ctx.waitUntil(shadow3(e))},
  async fetch(req,e){
   if(new URL(req.url).pathname!=='/tg'||req.method!=='POST')return new Response('BTC Lab 2');
   if(req.headers.get('X-Telegram-Bot-Api-Secret-Token')!==await tgSecret(e))return new Response('Denied',{status:403});
   const m=(await req.json()).message;
   if(m&&String(m.chat.id)===String(e.TELEGRAM_CHAT_ID)){
    const s=await read(e),cmd=m.text?.split(/[@ ]/)[0];
-   if(cmd==='/status'||cmd==='/start')await send(e,await scan().then(x=>x.text+'\n'+(s.open?'Simulazione '+details(s.open):'Nessuna simulazione aperta')).catch(()=>'Dati non disponibili'));
+   if(cmd==='/lab3')await send(e,summary3(await e.BTC_STATE.get('lab3','json')||{}));
+   if(cmd==='/status'||cmd==='/start')await send(e,await scan().then(x=>x.text+'\n/lab3 · osservazione OKX\n'+(s.open?'Simulazione '+details(s.open):'Nessuna simulazione aperta')).catch(()=>'Dati non disponibili'));
    if(cmd==='/stats'||cmd==='/riepilogo')await send(e,stats(s));
   }
   return new Response('ok');
