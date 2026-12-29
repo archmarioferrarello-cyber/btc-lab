@@ -214,7 +214,7 @@ function signalScore(ctx,i,dir){
   if(up?(r[i]>=55&&r[i]<=68):(r[i]>=32&&r[i]<=45))sc++;
   return sc;
 }
-function sugRRof(sc){return sc>=3?1.5:1.2;} // come il bot: target 1.2, 1.5 solo suggerito sui segnali forti
+function sugRRof(sc){return sc>=3?1.5:1.2;} // come il bot v1: target 1.2, 1.5 solo suggerito sui segnali forti
 function buildSignal(ctx,i,dir,p){const e=ctx.candles[i].c,av=ctx.a[i];if(!av)return null;const risk=av*p.atrMult;const sc=signalScore(ctx,i,dir);return {dir,entry:e,stop:dir==="long"?e-risk:e+risk,target:dir==="long"?e+risk*p.rr:e-risk*p.rr,atr:av,rr:p.rr,sc,sug:sugRRof(sc),entryTime:ctx.candles[i].t,entryIndex:i};}
 function resolveSig(sig,candles,maxHold){
   for(let j=sig.entryIndex+1;j<candles.length&&j<=sig.entryIndex+maxHold;j++){const c=candles[j];
@@ -293,7 +293,7 @@ const state={
   p:{mode:"opens",windowMin:120,sessions:{asia:true,london:true,ny:true},trendFilter:true,requireFreshCross:false,freshBars:6,rsiLongMin:50,rsiLongMax:72,rsiShortMin:28,rsiShortMax:50,volFilter:true,volMult:1.0,flowFilter:true,atrMult:1.5,rr:1.2,maxHold:96,feePct:0.10,balance:1000,riskPct:1.0,weekend:true,alerts:false}
 };
 
-const BOT_P=JSON.parse(JSON.stringify(state.p)); // = impostazioni del bot Telegram (Cloudflare), riferimento
+const BOT_P=JSON.parse(JSON.stringify(state.p)); // = impostazioni del bot v1, riferimento
 function isBotAligned(){const a=Object.assign({},state.p,{alerts:false}),b=Object.assign({},BOT_P,{alerts:false});return state.sym==="BTC"&&state.tf==="15m"&&JSON.stringify(a)===JSON.stringify(b);}
 
 //================= persistence (survives F5) =================
@@ -468,7 +468,7 @@ function paintSignal(){
     h+='<div style="color:'+C.faint+';font-size:11px;font-family:var(--mono);margin-bottom:14px">signal at '+fmtTime(a.entryTime)+' · stop fixed · target follows the R:R slider</div>';
     if(a.sc!=null){
       const stars="\u2605".repeat(a.sc)+"\u2606".repeat(4-a.sc);
-      h+='<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:-6px 0 12px 0"><span style="font-family:var(--mono);font-size:13px;color:'+(a.sc>=3?C.long:a.sc===2?C.gold:C.mut)+'" title="signal strength">'+stars+'</span>'+(a.sc>=3?'<span class="sub">\ud83d\udca1 Segnale forte: volendo puoi puntare a <b style="color:'+C.gold+'">1:1.5</b> \u2014 il bot segue sempre 1:1.2</span>':'')+'</div>';
+      h+='<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:-6px 0 12px 0"><span style="font-family:var(--mono);font-size:13px;color:'+(a.sc>=3?C.long:a.sc===2?C.gold:C.mut)+'" title="signal strength">'+stars+'</span>'+(a.sc>=3?'<span class="sub">\ud83d\udca1 Segnale forte: volendo puoi puntare a <b style="color:'+C.gold+'">1:1.5</b> \u2014 il simulatore v1 segue sempre 1:1.2</span>':'')+'</div>';
     }
     const lvl=(k,v,col)=>'<div class="lvl"><div class="k">'+k+'</div><div class="v" style="color:'+col+'">'+v+'</div></div>';
     h+='<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px">'+lvl("Entry",fmt(a.entry,1),C.text)+lvl("Target",fmt(a.target,1),C.long)+lvl("Stop",fmt(a.stop,1),C.short)+lvl("Risk : Reward","1 : "+fmt(a.rr,1),C.gold)+'</div>';
@@ -703,7 +703,7 @@ function buildControls(){
   const tog=(id,on,label,cls)=>'<button class="toggle '+(on?"on "+(cls||""):"")+'" data-act="'+id+'">'+label+'</button>';
   const sld=(id,label,val,min,max,step,suffix)=>'<label style="display:block"><div class="slabel"><span>'+label+'</span><span><b id="out_'+id+'">'+val+(suffix||"")+'</b></span></div><input type="range" data-sld="'+id+'" min="'+min+'" max="'+max+'" step="'+step+'" value="'+val+'"></label>';
   let h='<div class="lbl" style="margin-bottom:6px">Strategy · adjust &amp; watch the stats move</div>';
-  h+='<div class="row" style="gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px">'+(isBotAligned()?'<span class="sub" style="color:'+C.long+'">\u2713 Allineato al bot Telegram (BTC 15m \u00b7 R:R 1.2)</span>':'<button class="toggle on" data-act="botdefaults">\u21ba Riallinea al bot Telegram</button><span class="sub" style="color:'+C.gold+'">impostazioni diverse dal bot: backtest e segnali non corrispondono a Telegram</span>')+'</div>';
+  h+='<div class="row" style="gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px">'+(isBotAligned()?'<span class="sub" style="color:'+C.long+'">\u2713 Simulatore storico v1 · Telegram usa v2 (BTC 15m \u00b7 R:R 1.2)</span>':'<button class="toggle on" data-act="botdefaults">\u21ba Ripristina simulatore v1</button><span class="sub" style="color:'+C.gold+'">impostazioni diverse dal bot: backtest e segnali non corrispondono a Telegram</span>')+'</div>';
   h+='<div style="margin-bottom:12px"><div class="sub" style="margin-bottom:6px">Symbol (changing reloads data)</div><div class="row gap" style="gap:6px">'+tog("sym_btc",state.sym==="BTC","BTC")+tog("sym_eth",state.sym==="ETH","ETH","blue")+'</div></div>';
   h+='<div style="margin-bottom:12px"><div class="sub" style="margin-bottom:6px">Timeframe (changing reloads data)</div><div class="row gap" style="gap:6px">'+tog("tf_5m",state.tf==="5m","5 min","short")+tog("tf_15m",state.tf==="15m","15 min")+'</div></div>';
   h+='<div style="margin-bottom:12px"><div class="sub" style="margin-bottom:6px">Entry timing</div><div class="row gap" style="gap:6px">'+tog("mode_opens",p.mode==="opens","Near opens")+tog("mode_sessions",p.mode==="sessions","Whole session")+tog("mode_always",p.mode==="always","Anytime (fresh cross)")+'</div>'+(p.mode==="always"?'<div class="sub" style="margin-top:6px;color:'+C.gold+'">Sperimentale: nessun robustness-check ancora superato in modo consistente \u2014 monitora il pannello Robustness prima di fidarti.</div>':'')+'</div>';
@@ -770,7 +770,7 @@ function buildChatContext(){
     const last=CTX.candles[CTX.candles.length-1],atrNow=CTX.a[CTX.candles.length-1]||0;
     s+="== ADESSO ==\nPrezzo "+fmt(last.c,0)+" USD ("+new Date(last.t).toISOString()+" UTC). ATR "+fmt(atrNow,0)+".\n";
     const a=state.active;
-    if(a&&a.status==="active"){s+="TRADE IN CORSO: "+a.dir.toUpperCase()+" aperto "+new Date(a.entryTime).toISOString()+" UTC. Entry "+fmt(a.entry,1)+", stop "+fmt(a.stop,1)+", target "+fmt(a.target,1)+" (R:R 1:"+a.rr.toFixed(1)+")."+(a.sc!=null?" Forza segnale "+a.sc+"/4"+(a.sc>=3?" (segnale forte: il sistema suggerisce, opzionale, un target a 1:1.5; il bot Telegram segue sempre 1:1.2)":"")+".":"")+"\n";}
+    if(a&&a.status==="active"){s+="TRADE IN CORSO: "+a.dir.toUpperCase()+" aperto "+new Date(a.entryTime).toISOString()+" UTC. Entry "+fmt(a.entry,1)+", stop "+fmt(a.stop,1)+", target "+fmt(a.target,1)+" (R:R 1:"+a.rr.toFixed(1)+")."+(a.sc!=null?" Forza segnale "+a.sc+"/4"+(a.sc>=3?" (segnale forte: il sistema suggerisce, opzionale, un target a 1:1.5; il simulatore v1 segue sempre 1:1.2)":"")+".":"")+"\n";}
     else if(a){s+="Ultimo segnale: "+a.dir+" → esito "+a.status+(a.r!=null?" ("+(a.r>0?"+":"")+fmt(a.r,2)+"R)":"")+". Ora in attesa.\n";}
     else s+="Nessun trade in corso (WAIT).\n";
     if(LIVE&&LIVE.checks){s+="CHECKLIST sull'ultima candela chiusa"+(LIVE.dir==="wait"?" (lato più vicino: "+LIVE.leaning+")":"")+":\n";LIVE.checks.forEach(c=>{s+="  "+(c.pass?"[SI] ":"[NO] ")+c.label+"\n";});}
