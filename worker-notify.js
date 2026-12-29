@@ -66,9 +66,9 @@ function flow(rows,now){
  const sec=Math.max(1,Math.round((Date.parse(a[0].time)-Date.parse(a.at(-1).time))/1000));
  return {delta,sum,sec,n:a.length,px:+a[0].price};
 }
-async function scan(){
+async function scan(simple=false){
  const now=Date.now(),end=Math.floor(now/M)*M;
- const [raw,trades]=await Promise.all([get('candles?granularity=900&start='+new Date(end-196*M).toISOString()+'&end='+new Date(end).toISOString()),get('trades?limit=500').catch(()=>[])]);
+ const [raw,trades]=await Promise.all([get(simple?'candles?granularity=900':'candles?granularity=900&start='+new Date(end-196*M).toISOString()+'&end='+new Date(end).toISOString()),get('trades?limit=500').catch(()=>[])]);
  const b=bars(raw).filter(x=>x.t<end).slice(-195);
  if(b.length!==195||b.at(-1).t!==end-M)throw Error('Dati in ritardo');
  const q=inspect(b),f=flow(trades,Date.now());
@@ -85,11 +85,19 @@ function stats(s){
 async function run(e){
  const s=await read(e),now=Date.now();
  let data;
- try{data=await scan()}catch(err){
+ try{
+   try{data=await scan()}catch(first){
+    s.retry=String(first.message).slice(0,90);
+    data=await scan(true);
+   }
+ }catch(err){
+  s.failure=String(err.message).slice(0,90);
+  s.attempt=now;
   if(now-(s.error||0)>6*3600000){
    await send(e,'⚠️ BTC Lab · dati Coinbase incompleti o in ritardo. Segnali sospesi fino al ripristino.');
-   s.error=now;await e.BTC_STATE.put(key,JSON.stringify(s));
+   s.error=now;
   }
+  await e.BTC_STATE.put(key,JSON.stringify(s));
   throw err;
  }
  const {q,f,pressure,text,b}=data,k=q.k,t=q.trade;
@@ -102,7 +110,7 @@ async function run(e){
    if(!setup.ok)throw Error('Webhook');
   }
   msg.push((s.started?'Dati ripristinati':'🟢 BTC Lab 2 attivo · solo simulazione\nControlli ogni 5 min · /status · /stats')+'\n'+text);
-  s.started=now;delete s.error;
+  s.started=now;delete s.error;delete s.failure;
  }
  if(s.open){
   const result=settle(s.open,b);
