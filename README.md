@@ -1,52 +1,26 @@
-# BTC Session Lab
+# BTC Session Lab 2
 
-Strumento di studio per un setup intraday su **BTC/USD, candele 15 minuti**. Tutto gratuito: GitHub Pages + Cloudflare Workers + Telegram.
+Monitor Telegram BTC/USD Coinbase. Solo simulazione, nessun accesso al conto di trading. Il progetto web in index.html conserva il simulatore storico v1. L'autotrader resta disattivato.
 
-| File | Cosa fa | Dove gira |
-|---|---|---|
-| `worker-notify.js` | **Bot Telegram — il riferimento.** Segnali, esiti (target/stop/timeout), avviso condizioni, riepilogo settimanale, comandi `/status` `/stats` | Cloudflare Worker `btc-lab-alert`, cron ogni minuto |
-| `index.html` | App web: grafico, checklist, backtest, robustezza, chat | GitHub Pages |
-| `worker-autotrader.js` | Autotrader in modalità PAPER (saldo simulato) — **non attivo** | (opzionale) Cloudflare Worker |
+## Uso
 
-## Regole (uguali nel bot e nell'app)
+- /status mostra ultima chiusura 15m, VWAP UTC, livelli asiatici, estremi di ieri, volume relativo, delta degli scambi recenti ed eventuale simulazione aperta.
+- /stats riporta i risultati cumulativi v2. La domenica dalle 12 UTC arriva il riepilogo. La statistica in R somma i risultati normalizzati per la distanza ingresso-stop. Non misura il rendimento di un conto.
+- Preavvisi al massimo ogni quattro ore. Compressione delle ultime quattro barre entro 1,6 range medi vicino a un estremo asiatico, volume almeno 2,5 volte la mediana o squilibrio di scambi con delta assoluto almeno 45% del volume e dimensione significativa. Un preavviso non anticipa necessariamente un movimento.
+- I dati del flusso coprono al massimo 500 esecuzioni degli ultimi 120 secondi. Il lato maker sell conta come acquisto aggressivo. I campioni sono distanziati di cinque minuti, quindi discontinui. Ordini pendenti e cancellazioni restano fuori. Riferimento [Coinbase trades](https://docs.cdp.coinbase.com/api-reference/exchange-api/rest-api/products/get-product-trades).
 
-- Solo **BTC/USD 15m**, un trade alla volta.
-- Ingresso entro **120 min** dall'apertura di Asia (00:00 UTC), Londra (07:00) o New York (13:00), weekend incluso.
-- LONG se, sull'ultima candela chiusa: EMA9 > EMA21, EMA21 > EMA50, prezzo sopra VWAP, RSI 50–72, volume sopra la media, chiusura nella metà alta. SHORT speculare (RSI 28–50).
-- Stop = **1.5 × ATR**. Target = **R:R 1.2** (sempre).
-- Segnali forti (≥ 3★) mostrano un suggerimento opzionale a **1:1.5**; bot e backtest restano a 1.2.
-- Chiusura a stop, target o dopo 96 candele (24h). Fee+slippage stimate 0.10% andata/ritorno.
+## Strategia sperimentale
 
-L'app mostra "✓ Allineato al bot Telegram" quando le impostazioni coincidono con il bot; se sposti gli slider compare il pulsante **↺ Riallinea al bot Telegram**.
+Range Asia 00–08 UTC. Dopo le 08 UTC serve un attraversamento confermato in chiusura di 0,1–1 range medi oltre il livello. Il range medio è la media dei 20 true range precedenti. Candela nella direzione del breakout, chiusura nel 30% esterno, ampiezza massima di 2,5 range, lato coerente del VWAP giornaliero e volume almeno 1,4 volte la mediana delle precedenti 32 barre. Il controllo live richiede anche delta concorde e ultimo scambio entro 0,2R dalla chiusura nei primi tre minuti.
 
-## Bot Telegram (Cloudflare `btc-lab-alert`)
+Stop a distanza pari al massimo tra 1,5 range medi e distanza dal livello più 0,75 range. Costo ipotizzato 0,10% andata e ritorno, massimo 0,20R. Uscita a 1,6R o dopo otto ore. 1R è un livello informativo. Una simulazione alla volta, due ore di pausa dopo la chiusura. Si usa il prezzo di chiusura teorico anche se il messaggio arriva dopo. Esiti sulle barre chiuse successive, stop prioritario se la barra tocca entrambi i livelli.
 
-Messaggi automatici:
-- 🟢/🔴 nuovo segnale (entry, stop, target, forza ★)
-- ✅ TARGET / 🛑 STOP / ⌛ TIMEOUT con risultato in R **netto fee**
-- ⚠️ condizioni indebolite (una volta per trade, solo informativo: uscire prima è una strategia diversa e non testata)
-- 📊 riepilogo ogni **domenica 12:00 UTC** (20:00 Shanghai)
+## Verifica su candele
 
-Comandi: `/status` (segnale aperto, prezzo, distanze, risultati) · `/stats` (7 giorni + totale, progresso verso 30 trade).
+Eseguire con Node 20+ `node replay.mjs candles.json`. File JSON con righe Coinbase [timestamp secondi, minimo, massimo, apertura, chiusura, volume]. Usare barre concluse. Lo script controlla segno del delta, dati incompleti, ambiguità intrabar e calcola risultati e drawdown. Manca lo storico degli scambi campionati in tempo reale, quindi il replay valuta solo il filtro a candele.
 
-Configurazione Cloudflare:
-- Secret `TELEGRAM_BOT_TOKEN`, variabile `TELEGRAM_CHAT_ID`
-- KV namespace legato come **`BTC_STATE`** (chiavi: `last_BTC_15`, `open_BTC_15`, `log_BTC_15`, `weekly_BTC_15`)
-- Cron Trigger `* * * * *`
-- Dopo un nuovo deploy non serve rifare nulla; il webhook dei comandi si reimposta aprendo una volta `https://<worker>.workers.dev/setup-webhook`
+Campione 19 giugno 02:00 – 29 dicembre 09:45 UTC 2026, 18.553 candele. Sette barre mancanti, 194 finestre escluse. 32 segnali, 12 target, 15 stop, 5 scadenze. Risultato lordo +3,91R, netto −0,73R, drawdown massimo 7,79R. Al costo 0,05% il netto sarebbe +1,59R, allo 0,15% −3,05R. Nel 30% finale del periodo 15 segnali per +5,10R. Nessun vantaggio stabile dimostrato.
 
-## Pubblicare l'app
+## Cloudflare
 
-Repository → `index.html` → modifica o carica la nuova versione → Commit. GitHub Pages si aggiorna in circa un minuto.
-
-## Prima di usare soldi veri
-
-I backtest fatti finora non hanno mostrato un vantaggio positivo stabile dopo le fee. Criteri minimi, tutti insieme:
-1. almeno **30 trade chiusi** tracciati dal bot (`/stats` mostra il conteggio);
-2. media **netta** per trade positiva;
-3. il pannello Robustezza dell'app segna "Held up";
-4. tutto questo per **3-4 settimane consecutive**.
-
-Solo allora: exchange regolamentato con verifica d'identità, API key senza permesso di prelievo, taglia minima.
-
-*Strumento di studio, non consulenza finanziaria.*
+Worker btc-lab-alert, modulo worker-notify.js. Cron UTC `1,6,11,16,21,26,31,36,41,46,51,56 * * * *`. Variabili TELEGRAM_CHAT_ID e TELEGRAM_BOT_TOKEN (segreto), namespace BTC_STATE. La chiave lab2 conserva lo stato e fino a 1000 esiti. Il log v1 resta separato. La route /tg accetta POST autenticati dal webhook. La root non esegue controlli. Il deploy Cloudflare è separato dai commit GitHub.
