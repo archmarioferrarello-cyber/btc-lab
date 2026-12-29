@@ -2,6 +2,38 @@
 
 Monitor Telegram BTC/USD Coinbase. Solo simulazione, nessun accesso al conto di trading. Il progetto web in index.html conserva il simulatore storico v1. L'autotrader resta disattivato.
 
+## Laboratorio v3 · 29 dicembre 2026
+
+Il comando /lab3 mostra una simulazione separata sul perpetual BTC-USDT di OKX. V2 resta su Coinbase e continua a gestire i messaggi automatici. Nessun ordine viene inviato. V3 registra le simulazioni in lab3 senza mandare avvisi di ingresso. Le statistiche live partono da zero.
+
+Ogni cinque minuti il Worker legge le ultime barre chiuse OKX e i volumi taker dello stesso contratto. Cerca un falso superamento dei livelli 00–08 UTC nei 45 minuti precedenti la conferma di 15 minuti. Richiede rientro, retest, volume sopra la media, inversione del delta cumulato, conferma a cinque minuti e confronto con le medie mobili di una e quattro ore. Il primo ingresso possibile è alle 09:05 UTC. Esclude un rischio inferiore allo 0,4% o pari o superiore al 2,5%, e uno scostamento dal segnale pari o superiore a 0,25R. L'ingresso simulato usa l'apertura della barra cinque minuti dopo la conferma. Stop oltre l'estremo, obiettivo 1,6R, scadenza otto ore, pausa due ore. In caso di ambiguità prevale lo stop. Le interruzioni possono far perdere opportunità.
+
+Book dei primi 100 livelli per lato, variazione a 15 minuti dell'open interest aggregato BTC e campione di liquidazioni OKX sono dati di contesto. Possono mancare. Il conteggio delle liquidazioni è parziale. Il campione storico Binance con OI crescente e book entro ±1% concorde ha prodotto 0 successi su 8 nel periodo 2024–26, con dati disponibili per 46 dei 47 candidati. Nessun filtro aggiuntivo è stato promosso in produzione. Le liquidazioni non sono state ricostruite nel replay.
+
+### Risultati
+
+Simulazione BTCUSDT perpetual Binance, 1 gennaio 2022 – 28 dicembre 2026 UTC, 525.024 barre. Costi ipotizzati 0,10% andata e ritorno, funding escluso. V2 è un confronto adattato con segno del delta della barra di cinque minuti appena chiusa, ingresso ritardato e uscite su barre di cinque minuti. Non replica il campione di esecuzioni Coinbase. I risultati storici non misurano il rendimento live OKX.
+
+| Modello | Positivi | Target | Stop | Scadenze | Netto | Drawdown massimo | Netto con costi 0,15% |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| V2 adattata | 62/150 | 52 | 81 | 17 | −13,65R | 20,59R | −24,56R |
+| V3 | 34/92 | 25 | 53 | 14 | −21,49R | 22,93R | −27,76R |
+
+V3 ha chiuso il 2024–26 a −1,70R e il controllo separato 2022–23 a −19,79R. Nessuna evidenza di un vantaggio economico stabile. La prova tecnica OKX di 1.439 barre non ha prodotto ingressi.
+
+### Riproduzione
+
+Python 3 con requests e Node 22 o successivo. Eseguire nella directory del repository. Lo script scarica gli archivi pubblici di Binance e conserva gli ZIP. Il test confronta il calcolo in sequenza del Worker con un secondo ciclo di valutazione in batch sugli stessi segnali.
+
+```sh
+python hist3.py older
+python hist3.py
+python -c "import json;json.dump(json.load(open('older.json'))+json.load(open('futures.json')),open('five.json','w'))"
+node validate.mjs five.json
+node validate.mjs older.json
+node validate.mjs futures.json
+```
+
 ## Uso
 
 - /status mostra ultima chiusura 15m, VWAP UTC, livelli asiatici, estremi di ieri, volume relativo, delta degli scambi recenti ed eventuale simulazione aperta.
