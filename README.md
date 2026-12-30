@@ -37,8 +37,9 @@ node validate.mjs futures.json
 ## Uso
 
 - /status mostra ultima chiusura 15m, VWAP UTC, livelli asiatici, estremi di ieri, volume relativo, delta degli scambi recenti ed eventuale simulazione aperta.
-- /stats riporta i risultati cumulativi v2. La domenica dalle 12 UTC arriva il riepilogo. La statistica in R somma i risultati normalizzati per la distanza ingresso-stop. Non misura il rendimento di un conto.
-- Preavvisi al massimo ogni quattro ore. Compressione delle ultime quattro barre entro 1,6 range medi vicino a un estremo asiatico, volume almeno 2,5 volte la mediana o squilibrio di scambi con delta assoluto almeno 45% del volume e dimensione significativa. Un preavviso non anticipa necessariamente un movimento.
+- /stats riporta i risultati cumulativi v2. La statistica in R somma i risultati normalizzati per la distanza ingresso-stop. Non misura il rendimento di un conto.
+- Solo i nuovi ingressi simulati BTC generano messaggi automatici. Esiti, avvisi tecnici e riepiloghi restano silenziosi.
+- /eth mostra il laboratorio ETH/USD Coinbase. Ogni 5 minuti studia il superamento degli estremi delle 48 barre precedenti con volume e direzione della candela 4h corrente. Registra solo simulazioni, senza notifiche. Le quotazioni tardive o distanti oltre 0,2R vengono scartate. Il replay usa l'apertura della barra seguente, senza ricostruire il book. Eseguire node replay-eth.mjs con il percorso di un JSON di candele Coinbase 5m in ordine cronologico.
 - I dati del flusso coprono al massimo 500 esecuzioni degli ultimi 120 secondi. Il lato maker sell conta come acquisto aggressivo. I campioni sono distanziati di cinque minuti, quindi discontinui. Ordini pendenti e cancellazioni restano fuori. Riferimento [Coinbase trades](https://docs.cdp.coinbase.com/api-reference/exchange-api/rest-api/products/get-product-trades).
 
 ## Strategia sperimentale
