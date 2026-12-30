@@ -93,10 +93,7 @@ async function run(e){
  }catch(err){
   s.failure=String(err.message).slice(0,90);
   s.attempt=now;
-  if(now-(s.error||0)>6*3600000){
-   await send(e,'⚠️ BTC Lab · dati Coinbase incompleti o in ritardo. Segnali sospesi fino al ripristino.');
-   s.error=now;
-  }
+  s.error=now;
   await e.BTC_STATE.put(key,JSON.stringify(s));
   throw err;
  }
@@ -109,26 +106,18 @@ async function run(e){
    const setup=await fetch('https://api.telegram.org/bot'+e.TELEGRAM_BOT_TOKEN+'/setWebhook',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:'https://btc-lab-alert.archmarioferrarello.workers.dev/tg',secret_token:await tgSecret(e),allowed_updates:['message']})});
    if(!setup.ok)throw Error('Webhook');
   }
-  msg.push((s.started?'Dati ripristinati':'🟢 BTC Lab 2 attivo · solo simulazione\nControlli ogni 5 min · /status · /stats')+'\n'+text);
   s.started=now;delete s.error;delete s.failure;
  }
  if(s.open){
   const result=settle(s.open,b);
-  if(s.open.t<b[0].t){msg.push('Dati mancanti · simulazione annullata');delete s.open}
+  if(s.open.t<b[0].t){s.gap=now;delete s.open}
   else if(result){
    s.log.push(result);s.log=s.log.slice(-1000);delete s.open;s.until=result.end+8*M;
-   msg.push('Esito simulato · '+result.reason+' · '+result.net.toFixed(2)+'R netto stimato');
   }
  }
  if(!s.open&&s.last!==k.t&&k.t>=(s.until||0)&&t&&now-k.t-M<180000&&f&&f.delta*t.d>0&&Math.abs(f.px-t.entry)<.2*t.risk){
   s.open=t;msg.push('🧪 Breakout Asia · SIMULAZIONE\n'+details(t)+'\n'+text);
  }
- const warning=q.note||(pressure?'Squilibrio scambi · '+(f.delta>0?'acquisti':'vendite'):null);
- if(!s.open&&!msg.length&&warning&&now-(s.warn||0)>4*3600000){
-  msg.push('👀 '+warning+' · nessun ingresso\n'+text);s.warn=now;
- }
- const d=new Date(now);
- if(d.getUTCDay()===0&&d.getUTCHours()>=12&&now-(s.week||0)>6*DAY){msg.push(stats(s));s.week=now}
  s.last=k.t;s.checked=now;s.flow=!!f;
  if(msg.length){await send(e,msg.join('\n\n'));s.sent=now}
  await e.BTC_STATE.put(key,JSON.stringify(s));
@@ -260,16 +249,90 @@ async function shadow3(e,event){
  await e.BTC_STATE.put('lab3',JSON.stringify(s));
 }
 
+
+// ETH/USD Coinbase. Paper only, never send a late breakout.
+const ETHKEY='ethMomentum1';
+function momentum(b){
+ const k=b.at(-1),p=b.at(-2),w=b.slice(-49,-1);
+ if(w.length!==48||k.t-w[0].t!==48*F)return;
+ const start=Math.floor(k.t/(48*F))*48*F;
+ const first=b.find(x=>x.t===start);
+ const med=median(w.map(x=>x.v)),avg=w.reduce((s,x)=>s+x.h-x.l,0)/48;
+ if(!first||!(med>0&&avg>0&&k.h>k.l)||k.v<3*med||p.v<med)return;
+ for(const d of [1,-1]){
+  const level=d===1?hi(w):lo(w);
+  if(d*(k.c-level)<=0||d*(k.c-first.o)<.006*first.o||d*(p.c-p.o)<=0||d*(k.c-k.o)<=0)continue;
+  if((d===1?k.h-k.c:k.c-k.l)>.25*(k.h-k.l))continue;
+  const stop=(d===1?k.l:k.h)-d*.2*avg,risk=d*(k.c-stop);
+  if(risk<k.c*.005||risk>k.c*.015)continue;
+  return {d,level,stop,risk,ref:k.c,t:k.t,rv:k.v/med};
+ }
+}
+function planETH(z,entry){
+ if(!z||!Number.isFinite(entry)||Math.abs(entry-z.ref)>.2*z.risk||z.d*(entry-z.level)<=0)return;
+ const risk=z.d*(entry-z.stop);
+ return {...z,entry,risk,target:entry+1.6*z.d*risk};
+}
+function outcomeETH(t,k){
+ if(k.t<=t.t)return;
+ const sl=t.d>0?k.l<=t.stop:k.h>=t.stop,tp=t.d>0?k.h>=t.target:k.l<=t.target;
+ if(!sl&&!tp&&k.t<t.t+48*F)return;
+ const gross=sl?Math.min(-1,t.d*(k.o-t.entry)/t.risk):tp?1.6:t.d*(k.c-t.entry)/t.risk;
+ return {t:t.t,end:k.t,reason:sl?'stop':tp?'target':'tempo',net:gross-fee*t.entry/t.risk};
+}
+async function ethGet(path){
+ const r=await fetch('https://api.exchange.coinbase.com/products/ETH-USD/'+path,{headers:{'User-Agent':'SessionLab/2.1'},signal:AbortSignal.timeout(9000)});
+ if(!r.ok)throw Error('ETH HTTP '+r.status);
+ return r.json();
+}
+const priceETH=x=>x.toFixed(2);
+function ethText(t){
+ return 'ETH/USD · Coinbase · SIMULAZIONE '+(t.d===1?'LONG':'SHORT')+'\nIngresso '+priceETH(t.entry)+' · stop '+priceETH(t.stop)+' · target '+priceETH(t.target)+'\nRottura 4h '+priceETH(t.level)+' · volume 5m '+t.rv.toFixed(1)+'× · durata max 4h';
+}
+async function runETH(e){
+ const s=await e.BTC_STATE.get(ETHKEY,'json')||{log:[]};
+ const end=Math.floor(Date.now()/F)*F;
+ try{
+  const b=bars(await ethGet('candles?granularity=300')).filter(x=>x.t<end).slice(-100);
+  if(b.length!==100||b.some((x,i)=>x.t!==end-(100-i)*F||!(x.l>0&&x.h>=Math.max(x.o,x.c)&&x.l<=Math.min(x.o,x.c)&&x.v>=0)))throw Error('ETH dati incompleti');
+  const k=b.at(-1);
+  if(s.open){
+   if(s.open.t<b[0].t){delete s.open;s.gap=end}
+   else for(const x of b){
+    const res=outcomeETH(s.open,x);
+    if(res){s.log.push(res);s.log=s.log.slice(-500);s.until=res.end+48*F;delete s.open;break}
+   }
+  }
+  s.checked=Date.now();s.price=k.c;delete s.failure;
+  const z=momentum(b);
+  if(!s.open&&z&&k.t>=(s.until||0)&&s.last!==k.t&&Date.now()-end<120000){
+   const q=await ethGet('ticker'),age=Date.now()-Date.parse(q.time),t=planETH(z,+(z.d>0?q.ask:q.bid));
+   if(t&&age>=0&&age<20000&&Date.now()-end<120000){
+    s.last=k.t;s.open=t;
+    s.detected=Date.now();
+   }
+  }
+  s.last=k.t;
+ }catch(err){s.failure=String(err.message).slice(0,80)}
+ await e.BTC_STATE.put(ETHKEY,JSON.stringify(s));
+}
+async function ethStatus(e){
+ const s=await e.BTC_STATE.get(ETHKEY,'json');
+ if(!s||s.failure||Date.now()-s.checked>600000)return 'ETH/USD · dati non aggiornati';
+ return 'Osservazione silenziosa · '+(s.open?ethText(s.open):'ETH/USD · '+priceETH(s.price)+' · nessuna simulazione aperta')+'\n'+s.log.length+' chiuse · '+s.log.reduce((n,x)=>n+x.net,0).toFixed(2)+'R';
+}
+
 export default {
- async scheduled(event,e,ctx){ctx.waitUntil(run(e));ctx.waitUntil(shadow3(e,event))},
+ async scheduled(event,e,ctx){ctx.waitUntil(run(e));ctx.waitUntil(runETH(e));ctx.waitUntil(shadow3(e,event))},
  async fetch(req,e){
   if(new URL(req.url).pathname!=='/tg'||req.method!=='POST')return new Response('BTC Lab 2');
   if(req.headers.get('X-Telegram-Bot-Api-Secret-Token')!==await tgSecret(e))return new Response('Denied',{status:403});
   const m=(await req.json()).message;
   if(m&&String(m.chat.id)===String(e.TELEGRAM_CHAT_ID)){
    const s=await read(e),cmd=m.text?.split(/[@ ]/)[0];
+   if(cmd==='/eth')await send(e,await ethStatus(e));
    if(cmd==='/lab3')await send(e,summary3(await e.BTC_STATE.get('lab3','json')||{}));
-   if(cmd==='/status'||cmd==='/start')await send(e,await scan().then(x=>x.text+'\n/lab3 · osservazione OKX\n'+(s.open?'Simulazione '+details(s.open):'Nessuna simulazione aperta')).catch(()=>'Dati non disponibili'));
+   if(cmd==='/status'||cmd==='/start')await send(e,await scan().then(x=>x.text+'\n/eth · ETH/USD · /lab3 · osservazione OKX\n'+(s.open?'Simulazione '+details(s.open):'Nessuna simulazione aperta')).catch(()=>'Dati non disponibili'));
    if(cmd==='/stats'||cmd==='/riepilogo')await send(e,stats(s));
   }
   return new Response('ok');
